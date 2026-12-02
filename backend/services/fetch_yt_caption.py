@@ -8,6 +8,7 @@ from youtube_transcript_api import YouTubeTranscriptApi
 from youtube_transcript_api._errors import (
     TranscriptsDisabled,
     NoTranscriptFound,
+    InvalidVideoId
 )
 
 from backend.app.core.logging_config import LoggingManager
@@ -18,6 +19,7 @@ from backend.exceptions.fetch_caption import (
     InvalidYouTubeURLError,
     CaptionsNotFoundError,
     CaptionsDisabledError,
+    InvalidVideoIdError
 )
 
 
@@ -96,7 +98,7 @@ class YoutubeTranscriptionApiAdapter(BaseTranscriptApi):
         if library is None:
             library = YouTubeTranscriptApi()
 
-        self.library = library
+        self.__library = library
 
     def fetch(
         self,
@@ -116,12 +118,22 @@ class YoutubeTranscriptionApiAdapter(BaseTranscriptApi):
             CaptionsNotFoundError: If captions in the requested language
                 are unavailable.
             CaptionsDisabledError: If captions are disabled for the video.
+            VideoUnavailableError : If video is not found.
         """
         try:
-            raw_result = self.library.fetch(
+            raw_result = self.__library.fetch(
                 video_id,
                 languages=list(languages),
             )
+
+        except InvalidVideoId as exc:
+                    logger.warning(
+                        f"Video is not found for this video_id=%s .",
+                        video_id,
+                    )
+                    raise InvalidVideoIdError(
+                        "Video id might be wrong"
+                    ) from exc
 
         except NoTranscriptFound as exc:
             logger.warning(
@@ -292,13 +304,16 @@ if __name__ == "__main__":
     )
 
     try:
-        result = provider.fetch("https://www.youtube.com/watch?v=rgHZa7-Dibg&t=1519s")
+        result = provider.fetch("https://www.youtube.com/watch?v=JuiJNcdHKyM")
 
         # print(result)
 
     except InvalidYouTubeURLError as exc:
         print(f"Invalid URL: {exc}")
 
+    except InvalidVideoIdError as exc:
+        print(f"Video not found: {exc}")
+            
     except CaptionsNotFoundError as exc:
         print(f"Captions not found: {exc}")
 

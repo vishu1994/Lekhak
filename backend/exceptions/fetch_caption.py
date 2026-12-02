@@ -15,3 +15,8 @@ class CaptionsNotFoundError(YouTubeCaptionError):
 
 class CaptionsDisabledError(YouTubeCaptionError):
     """Captions are disabled for the video."""
+
+
+
+class InvalidVideoIdError (YouTubeCaptionError):
+    """Video is not available."""

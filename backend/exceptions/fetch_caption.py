@@ -18,5 +18,13 @@ class CaptionsDisabledError(YouTubeCaptionError):
 
 
 
-class InvalidVideoIdError (YouTubeCaptionError):
-    """Video is not available."""
+class InvalidVideoIdError(YouTubeCaptionError):
+    """Video Id is invalid."""
+
+
+class VideoUnavailableError(YouTubeCaptionError):
+    """Video is unavailable or restricted."""
+
+
+class TranscriptFetchError(YouTubeCaptionError):
+    """Failed to reach YouTube transcript service"""

@@ -1,15 +1,18 @@
 import pytest
-from unittest.mock import Mock
-from backend.services.fetch_yt_caption import (
+from unittest.mock import create_autospec
+from services.fetch_yt_caption import (
     YouTubeCaptionProvider,
     FetchedTranscript,
-    TranscriptSegment
+    TranscriptSegment,
+    BaseTranscriptApi
 )
-from backend.exceptions.fetch_caption import (
+from exceptions.fetch_caption import (
     InvalidYouTubeURLError,
     CaptionsNotFoundError,
     CaptionsDisabledError,
-    InvalidVideoIdError
+    InvalidVideoIdError,
+    VideoUnavailableError,
+    TranscriptFetchError,
 )
 
 
@@ -18,11 +21,13 @@ from backend.exceptions.fetch_caption import (
 
 @pytest.fixture
 def mock_transcript_api():
-    mock_transcript_api = Mock()
-    mock_transcript_api.fetch.return_value = Mock(
-                    language_code="en", is_generated=False, segments=[]
-                )
-    return mock_transcript_api
+    api = create_autospec(BaseTranscriptApi, instance=True)
+    api.fetch.return_value = FetchedTranscript(
+        language_code="en",
+        is_generated=False,
+        segments=[],
+    )
+    return api
 
 
 @pytest.mark.parametrize(
@@ -33,6 +38,10 @@ def mock_transcript_api():
         ("https://www.youtube.com/shorts/ybe6EGe_wjo", "ybe6EGe_wjo"),
         ("https://www.youtube.com/embed/ybe6EGe_wjo", "ybe6EGe_wjo"),
         ("https://www.youtube.com/live/ybe6EGe_wjo", "ybe6EGe_wjo"),
+        ("  https://www.youtube.com/watch?v=ybe6EGe_wjo  ", "ybe6EGe_wjo"),
+        ("https://www.youtube.com/watch/?v=ybe6EGe_wjo", "ybe6EGe_wjo"),
+        ("https://m.youtube.com/watch?v=ybe6EGe_wjo", "ybe6EGe_wjo"),
+        ("https://youtu.be/ybe6EGe_wjo?t=30", "ybe6EGe_wjo"),
     ],
 )
 
@@ -47,7 +56,7 @@ def test_valid_yt_urls(
 
     result = provider.fetch(url)
 
-    assert result["video_id"] == expected_video_id
+    assert result.video_id == expected_video_id
 
     mock_transcript_api.fetch.assert_called_once_with(
         expected_video_id,
@@ -60,6 +69,12 @@ def test_valid_yt_urls(
     "https://www.youtube.com/",
     "https://www.youtube.com/watch",
     "https://www.youtube.com/watch?v=invalid",
+    "ftp://www.youtube.com/watch?v=ybe6EGe_wjo",
+    "https://youtu.be/ybe6EGe_wjo/extra",
+    "   ",
+    "",
+    None,
+    123,
 ])
 
 def test_yt_url_is_invalid(mock_transcript_api,url):
@@ -73,68 +88,27 @@ def test_yt_url_is_invalid(mock_transcript_api,url):
 
 
 
-def test_captions_not_found(mock_transcript_api):
-
-    # Arrange
+@pytest.mark.parametrize(
+    "exception_cls",
+    [
+        CaptionsNotFoundError,
+        CaptionsDisabledError,
+        InvalidVideoIdError,
+        VideoUnavailableError,
+        TranscriptFetchError,
+    ],
+)
+def test_provider_propagates_api_errors(mock_transcript_api, exception_cls):
     url = "https://www.youtube.com/watch?v=ybe6EGe_wjo"
-
-    mock_transcript_api.fetch.side_effect = CaptionsNotFoundError(
-        "Captions not found"
-    )
-
+    mock_transcript_api.fetch.side_effect = exception_cls("api error")
     provider = YouTubeCaptionProvider(mock_transcript_api)
 
-    # Act & Assert
-    with pytest.raises(CaptionsNotFoundError):
+    with pytest.raises(exception_cls):
         provider.fetch(url)
 
     mock_transcript_api.fetch.assert_called_once_with(
         "ybe6EGe_wjo",
-        languages=["en"]
-    )
-
-
-
-
-def test_captions_disabled(mock_transcript_api):
-
-    # Arrange
-    url = "https://www.youtube.com/watch?v=ybe6EGe_wjo"
-
-    mock_transcript_api.fetch.side_effect = CaptionsDisabledError(
-        "Captions are disabled"
-    )
-
-    provider = YouTubeCaptionProvider(mock_transcript_api)
-
-    # Act & Assert
-    with pytest.raises(CaptionsDisabledError):
-        provider.fetch(url)
-
-    mock_transcript_api.fetch.assert_called_once_with(
-        "ybe6EGe_wjo",
-        languages=["en"]
-    )
-
-
-def test_video_unavailable(mock_transcript_api):
-
-    # Arrange
-    url = "https://www.youtube.com/watch?v=ybe6EGe_wjo"
-
-    mock_transcript_api.fetch.side_effect = InvalidVideoIdError(
-        "Video is unavailable"
-    )
-
-    provider = YouTubeCaptionProvider(mock_transcript_api)
-
-    # Act & Assert
-    with pytest.raises(InvalidVideoIdError):
-        provider.fetch(url)
-
-    mock_transcript_api.fetch.assert_called_once_with(
-        "ybe6EGe_wjo",
-        languages=["en"]
+        languages=["en"],
     )
 
 
@@ -144,7 +118,6 @@ def test_captions_found(mock_transcript_api):
     url = "https://www.youtube.com/watch?v=ybe6EGe_wjo"
 
     mock_transcript_api.fetch.return_value = FetchedTranscript(
-        video_id="ybe6EGe_wjo",
         language_code="en",
         is_generated=False,
         segments=[

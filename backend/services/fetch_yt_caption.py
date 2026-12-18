@@ -1,26 +1,33 @@
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Iterable
 from urllib.parse import urlparse, parse_qs
 
-from youtube_transcript_api import YouTubeTranscriptApi
-from youtube_transcript_api._errors import (
+from youtube_transcript_api import (
     TranscriptsDisabled,
+    AgeRestricted,
+    InvalidVideoId,
+    IpBlocked,
     NoTranscriptFound,
-    InvalidVideoId
+    RequestBlocked,
+    VideoUnavailable,
+    YouTubeRequestFailed,
+    YouTubeTranscriptApi,
+    YouTubeTranscriptApiException,
 )
 
-from backend.app.core.logging_config import LoggingManager
-
-logger = LoggingManager.get_logger(__name__)
-
-from backend.exceptions.fetch_caption import (
+from app.core.logging_config import LoggingManager
+from exceptions.fetch_caption import (
     InvalidYouTubeURLError,
     CaptionsNotFoundError,
     CaptionsDisabledError,
-    InvalidVideoIdError
+    InvalidVideoIdError,
+    VideoUnavailableError,
+    TranscriptFetchError,
 )
+
+logger = LoggingManager.get_logger(__name__)
 
 
 @dataclass
@@ -48,6 +55,23 @@ class FetchedTranscript:
         segments: List of transcript segments.
     """
 
+    language_code: str
+    is_generated: bool
+    segments: list[TranscriptSegment]
+
+
+@dataclass
+class TranscriptResult:
+    """Represents a fetched YouTube transcript associated with a video ID.
+
+    Attributes:
+        video_id: Unique identifier of the YouTube video.
+        language_code: Language code of the fetched transcript.
+        is_generated: Whether the transcript was automatically generated.
+        segments: List of normalized transcript segments.
+    """
+
+    video_id: str
     language_code: str
     is_generated: bool
     segments: list[TranscriptSegment]
@@ -88,7 +112,7 @@ class YoutubeTranscriptionApiAdapter(BaseTranscriptApi):
     models and translates third-party exceptions into application exceptions.
     """
 
-    def __init__(self, library=None):
+    def __init__(self, library: YouTubeTranscriptApi | None = None) -> None:
         """Initialize the adapter with a transcript API library.
 
         Args:
@@ -98,7 +122,7 @@ class YoutubeTranscriptionApiAdapter(BaseTranscriptApi):
         if library is None:
             library = YouTubeTranscriptApi()
 
-        self.__library = library
+        self._library = library
 
     def fetch(
         self,
@@ -115,29 +139,46 @@ class YoutubeTranscriptionApiAdapter(BaseTranscriptApi):
             A FetchedTranscript containing normalized transcript data.
 
         Raises:
+            TypeError: If languages is passed as a string instead of an
+                iterable of language codes.
+            ValueError: If languages is empty.
+            InvalidVideoIdError: If the video ID is invalid.
+            VideoUnavailableError: If the video is unavailable or restricted.
             CaptionsNotFoundError: If captions in the requested language
                 are unavailable.
             CaptionsDisabledError: If captions are disabled for the video.
-            VideoUnavailableError : If video is not found.
+            TranscriptFetchError: If reaching YouTube or retrieving the
+                transcript fails unexpectedly.
         """
         try:
-            raw_result = self.__library.fetch(
+            if isinstance(languages, str):
+                raise TypeError(
+                    "languages must be a list or tuple like ['en'], not a string like 'en'"
+                )
+
+            language_list = list(languages)
+            if not language_list:
+                raise ValueError("languages must not be empty")
+
+            raw_result = self._library.fetch(
                 video_id,
-                languages=list(languages),
+                languages=language_list,
             )
 
         except InvalidVideoId as exc:
-                    logger.warning(
-                        f"Video is not found for this video_id=%s .",
-                        video_id,
-                    )
-                    raise InvalidVideoIdError(
-                        "Video id might be wrong"
-                    ) from exc
+            logger.warning(
+                "Video is not found for this video_id=%s .",
+                video_id,
+            )
+            raise InvalidVideoIdError("Video id might be wrong") from exc
+
+        except (VideoUnavailable, AgeRestricted) as exc:
+            logger.warning("Video is unavailable for video_id=%s.", video_id)
+            raise VideoUnavailableError("Video is unavailable or restricted.") from exc
 
         except NoTranscriptFound as exc:
             logger.warning(
-                f"No transcript found for video_id=%s in requested languages.",
+                "No transcript found for video_id=%s in requested languages.",
                 video_id,
             )
             raise CaptionsNotFoundError(
@@ -152,6 +193,18 @@ class YoutubeTranscriptionApiAdapter(BaseTranscriptApi):
             raise CaptionsDisabledError(
                 "Captions are disabled for this video."
             ) from exc
+
+        except (IpBlocked, RequestBlocked, YouTubeRequestFailed) as exc:
+            logger.error(
+                "YouTube request failed for video_id=%s: %s",
+                video_id,
+                exc,
+            )
+            raise TranscriptFetchError("Failed to reach YouTube transcript service.") from exc
+
+        except YouTubeTranscriptApiException as exc:
+            logger.error("Unexpected YouTube transcript error for video_id=%s: %s", video_id, exc)
+            raise TranscriptFetchError("Unexpected error while fetching transcript.") from exc
 
         segments = [
             TranscriptSegment(
@@ -209,18 +262,29 @@ class YouTubeCaptionProvider:
             ValueError: If the URL is unsupported or the video ID is invalid.
         """
         logger.debug("Starting YouTube URL validation.")
+        if not isinstance(video_url, str):
+            raise ValueError("YouTube URL must be a string")
+
+        video_url = video_url.strip()
+        if not video_url:
+            raise ValueError("YouTube URL cannot be empty")
+
         parsed = urlparse(video_url)
+        if parsed.scheme.lower() not in {"http", "https"}:
+            raise ValueError("Unsupported YouTube URL scheme")
+
         host = (parsed.hostname or "").lower()
 
         if host == "youtu.be":
-            video_id = parsed.path.strip("/").split("/")[0]
+            parts = [p for p in parsed.path.split("/") if p]
+            video_id = parts[0] if len(parts) == 1 else ""
 
         elif host == "youtube.com" or host.endswith(".youtube.com"):
-            if parsed.path == "/watch":
+            if parsed.path.rstrip("/") == "/watch":
                 video_id = parse_qs(parsed.query).get("v", [""])[0]
 
             else:
-                parts = parsed.path.strip("/").split("/")
+                parts = [p for p in parsed.path.split("/") if p]
 
                 video_id = (
                     parts[1]
@@ -240,7 +304,7 @@ class YouTubeCaptionProvider:
         )
         return video_id
 
-    def fetch(self, video_url: str) -> dict[str, Any]:
+    def fetch(self, video_url: str) -> TranscriptResult:
         """Fetch captions for a YouTube video.
 
         Extracts the video ID, validates the URL, and delegates transcript
@@ -250,17 +314,21 @@ class YouTubeCaptionProvider:
             video_url: URL of the YouTube video.
 
         Returns:
-            A dictionary containing:
+            A TranscriptResult containing:
                 video_id: YouTube video identifier.
-                language: Language code of the fetched transcript.
+                language_code: Language code of the fetched transcript.
                 is_generated: Whether captions were automatically generated.
                 segments: List of normalized transcript segments.
 
         Raises:
             InvalidYouTubeURLError: If the supplied URL is invalid or unsupported.
+            InvalidVideoIdError: If the video ID is invalid.
+            VideoUnavailableError: If the video is unavailable or restricted.
             CaptionsNotFoundError: If captions in the requested language
                 are unavailable.
             CaptionsDisabledError: If captions are disabled for the video.
+            TranscriptFetchError: If reaching YouTube or retrieving the
+                transcript fails unexpectedly.
         """
         try:
             video_id = self._extract_video_id(video_url)
@@ -287,35 +355,9 @@ class YouTubeCaptionProvider:
             video_id,
             transcript.language_code,
         )
-        return {
-            "video_id": video_id,
-            "language": transcript.language_code,
-            "is_generated": transcript.is_generated,
-            "segments": transcript.segments,
-        }
-
-
-if __name__ == "__main__":
-    adapter = YoutubeTranscriptionApiAdapter()
-
-    provider = YouTubeCaptionProvider(
-        api=adapter,
-        language="en",
-    )
-
-    try:
-        result = provider.fetch("https://www.youtube.com/watch?v=JuiJNcdHKyM")
-
-        # print(result)
-
-    except InvalidYouTubeURLError as exc:
-        print(f"Invalid URL: {exc}")
-
-    except InvalidVideoIdError as exc:
-        print(f"Video not found: {exc}")
-            
-    except CaptionsNotFoundError as exc:
-        print(f"Captions not found: {exc}")
-
-    except CaptionsDisabledError as exc:
-        print(f"Captions disabled: {exc}")
+        return TranscriptResult(
+            video_id=video_id,
+            language_code=transcript.language_code,
+            is_generated=transcript.is_generated,
+            segments=transcript.segments,
+        )

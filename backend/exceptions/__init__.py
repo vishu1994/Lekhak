@@ -4,4 +4,7 @@ from .fetch_caption import (
     InvalidYouTubeURLError,
     CaptionsNotFoundError,
     CaptionsDisabledError,
+    InvalidVideoIdError,
+    VideoUnavailableError,
+    TranscriptFetchError
 )
